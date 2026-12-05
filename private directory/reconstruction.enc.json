@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "scheme": "RSA-OAEP-SHA256 + AES-256-GCM",
+  "source_filename": "reconstruction.json",
+  "encrypted_key": "AW39UZt5UIWFkdEct3HEKuKfa3ggje/64rha3O7D9J0LOAHZ51u9eolBnVRGKuYBmBmQhclwQrsSz9GKlRZN6RVbUzQZg74NvXYA+OhaBaOE/aIuKZFXNlUMoAaWQL5RqOh0rLPSRp40pBKlumxs/QsVhcilIf+0cg8Qv9dc9Y8BEVQSoLPkupu+UgMg1Vx7LXYe3LmlA3GavuBBwRFAXohMITmkhIh+ikD46j60OMpB+1vQaENwzSqqeBZzsFJu0Wl0FA3Lg//f+/TAlhHUtdg3dv86rqrVfZa/2uo0XzSDTfFDVHQ68aLbBjL5CVJ0AUbDPwuEdAYd1gVyYpc03Od0CbZcjOM8W8ooDckOuM+Ujo8Kjj0r/bUWNKTtbQ26wAoMPklVVAqSJzdJnle6sxKnv3zYLFY2O8XFnexY2y2np7G0aZ6hWkJqwTgY7T8RhdLrmpzRwVSFtian5mMZ8VIy0eqyncfVH2trA+2tUV9/YpxHG+Hz/9Ii/3IzxJsH",
+  "nonce": "3QMT3dqnvVNVCVjn",
+  "ciphertext": "Zsy0l76KU9rh1LLmZdaZRg1c+Jz0K+7vvlxgquPypEy+/o9qle2P+/vgqq4hEMQCA3AGe6XBf7GigTkWDfyub7SslzNWPyqYy/JY0k0T0U2z70FKfiO0Mlx3QaGDEppXSYItlMvp5Sx1N98rcy74krI1azYF6Eef44MvsPDzwLJLckmL9r8V9Bk9AGvg+sLBvS4eE+xgxbx6vMXADy+F8DkWNiSj6CLT0e/GGcUbN0AzeuqP3vyWi5BTuiF9CA+F/qF7Ph1HC4F37jk+cPgBTi5oY21A8exOBkJG9wNdmcFNO2SSGbOPFsTYFktr/fMWigoMWT0oTwegr71ssys9fg=="
+}

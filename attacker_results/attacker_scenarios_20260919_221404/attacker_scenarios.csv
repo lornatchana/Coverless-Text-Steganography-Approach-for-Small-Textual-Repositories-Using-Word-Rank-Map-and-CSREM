@@ -1,0 +1,6 @@
+﻿scenario;information_available;expected_result;observed_result;attack_success;reason;error_type
+S1;Public directory and algorithm only;Failure;Failure;False;Complete reconstruction cannot proceed because the following mandatory information is unavailable: T, S1, r, stego_file, triplet, ascii_coordinates;RuntimeError
+S2;Public directory, sequence number r and stego-file;Failure;Failure;False;Complete reconstruction cannot proceed because the following mandatory information is unavailable: T, S1, triplet, ascii_coordinates;RuntimeError
+S3;"Public directory, T, S1, r and stego-file; no reconstruction data";Incomplete / Failure;Incomplete / Failure;False;Complete reconstruction cannot proceed because the following mandatory information is unavailable: triplet, ascii_coordinates;RuntimeError
+S4;Encrypted reconstruction file without valid private key;Failure;Failure;False;Decryption rejected as expected: Decryption failed;ValueError
+S5;All required public, shared and decrypted reconstruction information;Success;Success;True;Legitimate extraction completed successfully.;

@@ -1,0 +1,601 @@
+import os
+import csv
+import io
+import contextlib
+import importlib
+import traceback
+
+import matplotlib.pyplot as plt
+
+import main as stegomain
+
+
+LABEL_STEGO_DEFAULT = {
+    (3, 1): "you",
+    (4, 2): "see",
+    (5, 3): "of",
+}
+
+
+def read_messages(path="messages_secret.txt"):
+    with open(path, "r", encoding="utf-8") as f:
+        return [line.strip() for line in f.readlines() if line.strip()]
+
+
+def count_words(text):
+    return len(text.split())
+
+
+def compute_auxiliary_data_size(message_text, triplets, list_asciis):
+    """
+    Même logique que ton code :
+    - Secret bits = taille UTF-8 du message en bits
+    - Triplet size = len(triplets)
+    - ASCII coordinate size = somme des len(ascii_string.split())
+    - ADS = Triplet size + ASCII coordinate size
+    """
+
+    secret_bits = len(message_text.encode("utf-8")) * 8
+
+    triplet_size = len(triplets) if triplets is not None else 0
+
+    ascii_coordinate_size = 0
+    if list_asciis:
+        for ascii_string in list_asciis:
+            if ascii_string:
+                ascii_coordinate_size += len(ascii_string.split())
+
+    ads = triplet_size + ascii_coordinate_size
+
+    return {
+        "secret_bits": secret_bits,
+        "triplet_size": triplet_size,
+        "ascii_coordinate_size": ascii_coordinate_size,
+        "ADS": ads,
+    }
+
+
+def reset_stego_objects(directory):
+    """
+    Réinitialise les objets globaux du main avec le public directory voulu.
+    """
+
+    stegomain.directory = directory
+
+    stegomain.new_hiding = stegomain.Hiding(
+        directory,
+        label_stego=LABEL_STEGO_DEFAULT
+    )
+
+    stegomain.new_extraction = stegomain.Extraction(
+        directory,
+        label_stego=LABEL_STEGO_DEFAULT
+    )
+
+    stegomain.new_ascii = stegomain.Ascii_transform(situation="ok")
+
+def resolve_stego_file_path(directory, stego_file):
+    if stego_file is None:
+        raise FileNotFoundError("stego_file is None.")
+
+    stego_file = str(stego_file).strip()
+
+    possible_paths = [
+        stego_file,
+        os.path.join(directory, stego_file),
+        os.path.abspath(stego_file),
+        os.path.abspath(os.path.join(directory, stego_file)),
+    ]
+
+    for path in possible_paths:
+        if os.path.isfile(path):
+            return path
+
+    raise FileNotFoundError(
+        f"Unable to locate stego-file '{stego_file}'. Tried: {possible_paths}"
+    )
+
+
+def count_words_in_file(file_path):
+    """
+    Compte le nombre de mots dans le stego-file sélectionné.
+    """
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+        return len(f.read().split())
+
+def run_hiding_once(secret_message, key, first_threshold, directory):
+    """
+    Lance une dissimulation avec :
+    - un message secret donné
+    - une key T donnée
+    - un first threshold S1 donné
+    - un public directory donné
+
+    Retourne les métriques utiles pour les tableaux.
+    """
+
+    reset_stego_objects(directory)
+    patch_user_inputs(secret_message, key, first_threshold)
+
+    metrics = {
+        "message_length_words": count_words(secret_message),
+        "message": secret_message,
+        "key_T": key,
+        "first_threshold_S1": first_threshold,
+        "secret_bits": len(secret_message.encode("utf-8")) * 8,
+        "triplet_size": "",
+        "ascii_coordinate_size": "",
+        "ADS": "",
+        "stego_file": "",
+        "n_words_cover": "",
+        "effective_ER": "",
+        "candidate_groups": 0,
+        "attempted_groups": 0,
+        "possible_stego_objects_total": 0,
+        "possible_stego_objects_max": 0,
+        "sequence_number": "",
+        "triplets": "",
+        "list_asciis": "",
+        "success": False,
+        "error": "",
+        "raw_log": "",
+    }
+
+    # Vérification de couverture avec la vraie Word Matrix
+    coverage = check_message_coverage(secret_message, key)
+
+    if not coverage["covered"]:
+        metrics["error"] = (
+            f"Message not covered by Word Matrix for T={key}. "
+            f"Missing words: {coverage['missing_words']}"
+        )
+        return metrics
+
+    # Après check_message_coverage(), on repatche par sécurité
+    patch_user_inputs(secret_message, key, first_threshold)
+
+    original_build_ranked_groups = stegomain.build_ranked_groups
+
+    def wrapped_build_ranked_groups(count_dict, min_bits=2):
+        groups = original_build_ranked_groups(count_dict, min_bits=min_bits)
+        metrics["candidate_groups"] += len(groups)
+        return groups
+
+    stegomain.build_ranked_groups = wrapped_build_ranked_groups
+
+    original_objet_stego_choice = stegomain.new_hiding.objet_stego_choice
+
+    def wrapped_objet_stego_choice(objet_stego_possibilities):
+        final_objet_stego, final_objet_stego_choice_candidate = original_objet_stego_choice(
+            objet_stego_possibilities
+        )
+
+        possible_count = 0
+
+        if isinstance(final_objet_stego_choice_candidate, dict):
+            for key_candidate, values in final_objet_stego_choice_candidate.items():
+                if values:
+                    for tpl in values:
+                        try:
+                            if tpl and tpl[0] != 0:
+                                possible_count += 1
+                        except Exception:
+                            pass
+
+        metrics["possible_stego_objects_total"] += possible_count
+        metrics["possible_stego_objects_max"] = max(
+            metrics["possible_stego_objects_max"],
+            possible_count
+        )
+
+        return final_objet_stego, final_objet_stego_choice_candidate
+
+    stegomain.new_hiding.objet_stego_choice = wrapped_objet_stego_choice
+
+    buffer = io.StringIO()
+
+    try:
+        with contextlib.redirect_stdout(buffer):
+            result = stegomain.application_hiding_for_direct_extraction()
+
+        raw_log = buffer.getvalue()
+        metrics["raw_log"] = raw_log
+        metrics["attempted_groups"] = raw_log.count("[Attempt #")
+
+        if len(result) == 9:
+            (
+                matrix1,
+                label_stego,
+                secret_key,
+                list_tuple_index_word_occurence,
+                returned_first_threshold,
+                second_element,
+                third_element,
+                triplets,
+                list_asciis
+            ) = result
+
+        elif len(result) == 8:
+            (
+                matrix1,
+                label_stego,
+                secret_key,
+                list_tuple_index_word_occurence,
+                returned_first_threshold,
+                second_element,
+                triplets,
+                list_asciis
+            ) = result
+
+            third_element = None
+
+        else:
+            raise ValueError(
+                f"Unexpected number of returned values from application_hiding_for_direct_extraction(): {len(result)}"
+            )
+
+        metrics["success"] = True
+
+        ads_info = compute_auxiliary_data_size(
+            message_text=secret_message,
+            triplets=triplets,
+            list_asciis=list_asciis
+        )
+
+        metrics.update(ads_info)
+
+        metrics["sequence_number"] = second_element
+        metrics["stego_file"] = third_element
+        metrics["triplets"] = str(triplets)
+        metrics["list_asciis"] = str(list_asciis)
+
+        try:
+            stego_file_path = resolve_stego_file_path(directory, third_element)
+            n_words_cover = count_words_in_file(stego_file_path)
+
+            secret_bits = ads_info["secret_bits"]
+            ads = ads_info["ADS"]
+
+            effective_er = secret_bits / (n_words_cover + ads + 1)
+
+            metrics["n_words_cover"] = n_words_cover
+            metrics["effective_ER"] = effective_er
+
+        except Exception as post_error:
+            metrics["n_words_cover"] = ""
+            metrics["effective_ER"] = ""
+            metrics["error"] = f"Hiding succeeded, but ER post-processing failed: {post_error}"
+
+    except SystemExit as e:
+        raw_log = buffer.getvalue()
+        metrics["raw_log"] = raw_log
+        metrics["attempted_groups"] = raw_log.count("[Attempt #")
+        metrics["success"] = False
+        metrics["error"] = extract_failure_reason(raw_log, default=f"SystemExit: {e}")
+
+    except Exception as e:
+        raw_log = buffer.getvalue()
+        metrics["raw_log"] = raw_log
+        metrics["attempted_groups"] = raw_log.count("[Attempt #")
+        metrics["success"] = False
+        metrics["error"] = extract_failure_reason(raw_log, default=str(e))
+        metrics["traceback"] = traceback.format_exc()
+
+    finally:
+        stegomain.build_ranked_groups = original_build_ranked_groups
+
+    return metrics
+
+
+def check_message_coverage(secret_message, key):
+    """
+    Vérifie si tous les mots du message secret sont présents
+    dans la Word Matrix réellement construite avec la key T.
+
+    Important :
+    - Ne fait PAS reset_stego_objects().
+    - Ne modifie PAS new_hiding.
+    - Vérifie la matrice réelle, pas seulement sorted_total[:T].
+    """
+
+    results, sorted_total = stegomain.new_hiding.list_words_by_occurrences()
+
+    list_tuple_index_word_occurence = []
+    for index, (word, occurrence) in enumerate(sorted_total, start=1):
+        list_tuple_index_word_occurence.append((index, word, occurrence))
+
+    matrix = stegomain.new_hiding.create_word_matrix_from_tuples(
+        key,
+        list_tuple_index_word_occurence
+    )
+
+    matrix_words = set()
+    for row in matrix:
+        for word in row:
+            if word is not None:
+                matrix_words.add(str(word).lower())
+
+    secret_words = normalize_secret_message(secret_message)
+
+    missing_words = [
+        word for word in secret_words
+        if word not in matrix_words
+    ]
+
+    return {
+        "covered": len(missing_words) == 0,
+        "missing_words": missing_words,
+        "matrix_words": matrix_words,
+    }
+def extract_failure_reason(raw_log, default="Unknown error"):
+    """
+    Analyse les derniers messages affichés par le main pour comprendre pourquoi
+    la dissimulation a échoué.
+    """
+
+    if not raw_log:
+        return default
+
+    lines = [line.strip() for line in raw_log.splitlines() if line.strip()]
+
+    if not lines:
+        return default
+
+    important_keywords = [
+        "No candidate group",
+        "No valid stego-file candidate",
+        "There's no valid objet-stego",
+        "The word is not a part",
+        "not found",
+        "Program interruption",
+        "Exiting the program",
+    ]
+
+    for line in reversed(lines):
+        for keyword in important_keywords:
+            if keyword in line:
+                return line
+
+    return lines[-1]
+
+
+def save_auxiliary_results(rows, output_path="auxiliary_data_results.txt"):
+    fieldnames = [
+        "message_length_words",
+        "message",
+        "key_T",
+        "first_threshold_S1",
+        "stego_file",
+        "n_words_cover",
+        "secret_bits",
+        "triplet_size",
+        "ascii_coordinate_size",
+        "ADS",
+        "effective_ER",
+        "success",
+        "error",
+    ]
+
+    with open(output_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t")
+        writer.writeheader()
+
+        for row in rows:
+            writer.writerow({
+                "message_length_words": row.get("message_length_words", ""),
+                "message": row.get("message", ""),
+                "key_T": row.get("key_T", ""),
+                "first_threshold_S1": row.get("first_threshold_S1", ""),
+                "stego_file": row.get("stego_file", ""),
+                "n_words_cover": row.get("n_words_cover", ""),
+                "secret_bits": row.get("secret_bits", ""),
+                "triplet_size": row.get("triplet_size", ""),
+                "ascii_coordinate_size": row.get("ascii_coordinate_size", ""),
+                "ADS": row.get("ADS", ""),
+                "effective_ER": row.get("effective_ER", ""),
+                "success": row.get("success", ""),
+                "error": row.get("error", ""),
+            })
+
+def save_debug_logs(rows, folder="debug_logs"):
+    os.makedirs(folder, exist_ok=True)
+
+    for i, row in enumerate(rows, start=1):
+        path = os.path.join(folder, f"ads_message_{i}_debug.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("MESSAGE:\n")
+            f.write(str(row.get("message", "")) + "\n\n")
+            f.write("SUCCESS:\n")
+            f.write(str(row.get("success", "")) + "\n\n")
+            f.write("ERROR:\n")
+            f.write(str(row.get("error", "")) + "\n\n")
+            f.write("RAW LOG:\n")
+            f.write(str(row.get("raw_log", "")))
+
+def save_parameter_impact_results(rows, output_path="parameter_impact_results.txt"):
+    fieldnames = [
+        "key_T",
+        "first_threshold_S1",
+        "candidate_groups",
+        "attempted_groups",
+        "possible_stego_objects_total",
+        "possible_stego_objects_max",
+        "success",
+        "sequence_number",
+        "stego_file",
+        "n_words_cover",
+        "secret_bits",
+        "triplet_size",
+        "ascii_coordinate_size",
+        "ADS",
+        "effective_ER",
+        "error",
+    ]
+    with open(output_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t")
+        writer.writeheader()
+
+        for row in rows:
+            writer.writerow({
+                "key_T": row.get("key_T", ""),
+                "first_threshold_S1": row.get("first_threshold_S1", ""),
+                "candidate_groups": row.get("candidate_groups", ""),
+                "attempted_groups": row.get("attempted_groups", ""),
+                "possible_stego_objects_total": row.get("possible_stego_objects_total", ""),
+                "possible_stego_objects_max": row.get("possible_stego_objects_max", ""),
+                "success": row.get("success", ""),
+                "sequence_number": row.get("sequence_number", ""),
+                "secret_bits": row.get("secret_bits", ""),
+                "triplet_size": row.get("triplet_size", ""),
+                "ascii_coordinate_size": row.get("ascii_coordinate_size", ""),
+                "ADS": row.get("ADS", ""),
+                "error": row.get("error", ""),
+                "stego_file": row.get("stego_file", ""),
+                "n_words_cover": row.get("n_words_cover", ""),
+                "effective_ER": row.get("effective_ER", ""),
+            })
+
+def normalize_secret_message(secret_message):
+    """
+    Normalise le message secret comme les mots du Word Rank Map :
+    - minuscules
+    - suppression de la ponctuation
+    - conservation uniquement des mots
+    """
+    import re
+    return re.findall(r"\w+", secret_message.lower())
+
+
+def patch_user_inputs(secret_message, key, first_threshold):
+    """
+    Remplace la saisie clavier get_secret_and_threshold(...)
+    par des valeurs automatiques pour l'expérimentation.
+    """
+
+    secret_words = normalize_secret_message(secret_message)
+
+    def fake_get_secret_and_threshold(number_of_word):
+        return key, first_threshold, secret_words.copy()
+
+    stegomain.new_hiding.get_secret_and_threshold = fake_get_secret_and_threshold
+def plot_parameter_impact(rows, output_path="parameter_impact_analysis.jpg"):
+    """
+    Crée un diagramme montrant l'impact de T et S1 sur :
+    - le nombre de sous-groupes candidats
+    - le nombre total d'objets stego possibles
+    - le nombre de groupes effectivement testés
+    """
+
+    valid_rows = [r for r in rows if r.get("success")]
+
+    if not valid_rows:
+        print("No successful rows available for plotting.")
+        return
+
+    labels = [
+        f"T={r['key_T']}, S1={r['first_threshold_S1']}"
+        for r in valid_rows
+    ]
+
+    candidate_groups = [r.get("candidate_groups", 0) for r in valid_rows]
+    possible_objects = [r.get("possible_stego_objects_total", 0) for r in valid_rows]
+    attempted_groups = [r.get("attempted_groups", 0) for r in valid_rows]
+
+    x = range(len(valid_rows))
+    width = 0.25
+
+    plt.figure(figsize=(14, 7))
+
+    plt.bar([i - width for i in x], candidate_groups, width=width, label="Candidate groups")
+    plt.bar(list(x), possible_objects, width=width, label="Possible stego-objects")
+    plt.bar([i + width for i in x], attempted_groups, width=width, label="Attempted groups")
+
+    plt.xticks(list(x), labels, rotation=45, ha="right")
+    plt.ylabel("Count")
+    plt.title("Impact of key T and first threshold S1 on stego-object selection")
+    plt.legend()
+    plt.tight_layout()
+
+    plt.savefig(output_path, dpi=300)
+    plt.close()
+
+
+def run_auxiliary_data_campaign(
+    messages_path="messages_secret.txt",
+    directory="public directory4",
+    key=60,
+    first_threshold=10
+):
+    messages = read_messages(messages_path)
+
+    rows = []
+
+    for message in messages:
+        print(f"Running ADS experiment for message: {message[:60]}...")
+        row = run_hiding_once(
+            secret_message=message,
+            key=key,
+            first_threshold=first_threshold,
+            directory=directory
+        )
+        rows.append(row)
+
+    save_auxiliary_results(rows)
+    save_debug_logs(rows)
+    return rows
+
+
+def run_parameter_impact_campaign(
+    messages_path="messages_secret.txt",
+    directory="public directory4"
+):
+    messages = read_messages(messages_path)
+
+    first_message = messages[0]
+
+    keys = [8, 10, 20, 30, 40, 50, 60, 100]
+    thresholds = [2, 4, 6, 8, 10, 20, 50, 100]
+
+    rows = []
+
+    for key in keys:
+        for first_threshold in thresholds:
+            print(f"Running parameter impact experiment: T={key}, S1={first_threshold}")
+            row = run_hiding_once(
+                secret_message=first_message,
+                key=key,
+                first_threshold=first_threshold,
+                directory=directory
+            )
+            rows.append(row)
+
+    save_parameter_impact_results(rows)
+    plot_parameter_impact(rows)
+
+    return rows
+
+
+def main():
+    print("========== CAMPAIGN 1: AUXILIARY DATA SIZE ==========")
+    run_auxiliary_data_campaign(
+        messages_path="messages_secret.txt",
+        directory="public directory4",
+        key=60,
+        first_threshold=10
+    )
+
+    print("========== CAMPAIGN 2: PARAMETER IMPACT ==========")
+    run_parameter_impact_campaign(
+        messages_path="messages_secret.txt",
+        directory="public directory4"
+    )
+
+    print("Experiments finished.")
+    print("Generated files:")
+    print("- auxiliary_data_results.txt")
+    print("- parameter_impact_results.txt")
+    print("- parameter_impact_analysis.jpg")
+
+
+if __name__ == "__main__":
+    main()

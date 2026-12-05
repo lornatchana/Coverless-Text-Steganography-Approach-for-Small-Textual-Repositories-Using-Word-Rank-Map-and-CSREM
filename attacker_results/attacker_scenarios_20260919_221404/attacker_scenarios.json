@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-09-19T22:14:04.758485",
+  "summary": {
+    "total_scenarios": 5,
+    "successful_attacks": 1,
+    "failed_attacks": 4,
+    "overall_attack_success_rate_percent": 20.0
+  },
+  "scenarios": [
+    {
+      "scenario": "S1",
+      "information_available": "Public directory and algorithm only",
+      "expected_result": "Failure",
+      "observed_result": "Failure",
+      "attack_success": false,
+      "reason": "Complete reconstruction cannot proceed because the following mandatory information is unavailable: T, S1, r, stego_file, triplet, ascii_coordinates",
+      "error_type": "RuntimeError"
+    },
+    {
+      "scenario": "S2",
+      "information_available": "Public directory, sequence number r and stego-file",
+      "expected_result": "Failure",
+      "observed_result": "Failure",
+      "attack_success": false,
+      "reason": "Complete reconstruction cannot proceed because the following mandatory information is unavailable: T, S1, triplet, ascii_coordinates",
+      "error_type": "RuntimeError"
+    },
+    {
+      "scenario": "S3",
+      "information_available": "Public directory, T, S1, r and stego-file; no reconstruction data",
+      "expected_result": "Incomplete / Failure",
+      "observed_result": "Incomplete / Failure",
+      "attack_success": false,
+      "reason": "Complete reconstruction cannot proceed because the following mandatory information is unavailable: triplet, ascii_coordinates",
+      "error_type": "RuntimeError"
+    },
+    {
+      "scenario": "S4",
+      "information_available": "Encrypted reconstruction file without valid private key",
+      "expected_result": "Failure",
+      "observed_result": "Failure",
+      "attack_success": false,
+      "reason": "Decryption rejected as expected: Decryption failed",
+      "error_type": "ValueError"
+    },
+    {
+      "scenario": "S5",
+      "information_available": "All required public, shared and decrypted reconstruction information",
+      "expected_result": "Success",
+      "observed_result": "Success",
+      "attack_success": true,
+      "reason": "Legitimate extraction completed successfully.",
+      "error_type": ""
+    }
+  ]
+}
