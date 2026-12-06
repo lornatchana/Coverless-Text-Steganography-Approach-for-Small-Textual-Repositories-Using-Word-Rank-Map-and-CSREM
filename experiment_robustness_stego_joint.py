@@ -6,6 +6,7 @@ import shutil
 import random
 import tempfile
 import contextlib
+import uuid
 from collections import Counter, defaultdict
 
 import matplotlib.pyplot as plt
@@ -30,13 +31,14 @@ FIRST_THRESHOLD_S1 = 2
 PERTURBATION_LEVELS = [0, 1, 5, 10, 20, 50, 100]  # percentages
 PERTURBATION_TYPES = ["deletion", "addition", "replacement"]
 N_TRIALS = 50
+NAME_MODES = ["preserved", "renamed"]
 RANDOM_SEED = 20261205
 
-OUTPUT_DIR = "robustness_stego_recovery_outputs"
-RESULTS_CSV = os.path.join(OUTPUT_DIR, "robustness_stego_recovery_results.csv")
-SUMMARY_CSV = os.path.join(OUTPUT_DIR, "robustness_stego_recovery_summary.csv")
-FIGURE_PDF = os.path.join(OUTPUT_DIR, "robustness_stego_recovery_perturbation.pdf")
-FIGURE_PNG = os.path.join(OUTPUT_DIR, "robustness_stego_recovery_perturbation.png")
+OUTPUT_DIR = "robustness_stego_joint_outputs"
+RESULTS_CSV = os.path.join(OUTPUT_DIR, "robustness_stego_joint_results.csv")
+SUMMARY_CSV = os.path.join(OUTPUT_DIR, "robustness_stego_joint_summary.csv")
+FIGURE_PDF = os.path.join(OUTPUT_DIR, "robustness_stego_joint_perturbation.pdf")
+FIGURE_PNG = os.path.join(OUTPUT_DIR, "robustness_stego_joint_perturbation.png")
 
 
 # ============================================================
@@ -245,7 +247,7 @@ def recover_original_stego_file(received_path):
 # STEP 3 — REBUILD RECEIVER CONTEXT FROM THE UNCHANGED PUBLIC DIRECTORY
 # ============================================================
 
-def rebuild_receiver_context(directory, T, S1, r, stego_file):
+def enumerate_receiver_contexts(directory, T, S1, r, stego_file=None):
     hiding = Hiding(directory, label_stego={})
 
     results, sorted_total = hiding.list_words_by_occurrences()
@@ -289,55 +291,61 @@ def rebuild_receiver_context(directory, T, S1, r, stego_file):
     groups_from_1 = stegomain.build_ranked_groups(count_1, min_bits=2)
     candidate_groups = groups_from_0 + groups_from_1
 
-    # During extraction, r and the stego-file are known. We rebuild all
-    # candidate groups and locate the one consistent with BOTH values.
-    matched_label = None
-    matched_second_threshold = None
-
+    matrix = hiding.create_word_matrix_from_tuples(T, list_tuple_index_word_occurrence)
+    seen = set()
     for group in candidate_groups:
-        label_candidate = hiding.create_label_stego(group, t_first_word_dict)
-        possibilities = hiding.objet_stego_possible(
-            label_candidate,
-            final_word_rank_map,
-        )
+        label = hiding.create_label_stego(group, t_first_word_dict)
+        possibilities = hiding.objet_stego_possible(label, final_word_rank_map)
         _, choices = hiding.objet_stego_choice(possibilities)
-
         for (word, (global_rank, new_rank)), tuples in choices.items():
             if global_rank != r:
                 continue
+            files = sorted({os.path.basename(str(t[2])) for t in tuples
+                            if t and len(t) >= 3 and t[0] != 0})
+            if stego_file is not None:
+                files = [f for f in files if f == os.path.basename(stego_file)]
+            for filename in files:
+                key = (filename, new_rank)
+                if key in seen:
+                    continue
+                seen.add(key)
+                yield {
+                    "candidate_file": filename,
+                    "label_stego": label.copy(),
+                    "second_threshold": new_rank,
+                    "list_tuple_index_word_occurrence": list_tuple_index_word_occurrence,
+                    "matrix": matrix,
+                }
 
-            valid_files = {
-                os.path.basename(str(tpl[2]))
-                for tpl in tuples
-                if tpl and len(tpl) >= 3 and tpl[0] != 0
-            }
 
-            if os.path.basename(str(stego_file)) in valid_files:
-                matched_label = label_candidate.copy()
-                matched_second_threshold = new_rank
-                break
+def rebuild_receiver_context(directory, T, S1, r, stego_file):
+    return next(enumerate_receiver_contexts(directory, T, S1, r, stego_file))
 
-        if matched_label is not None:
-            break
 
-    if matched_label is None:
-        raise ValueError(
-            "The receiver could not reconstruct a candidate stego-object "
-            "consistent with the original r and stego-file."
-        )
-
-    matrix = hiding.create_word_matrix_from_tuples(
-        T,
-        list_tuple_index_word_occurrence,
-    )
-
-    return {
-        "hiding": hiding,
-        "label_stego": matched_label,
-        "second_threshold": matched_second_threshold,
-        "list_tuple_index_word_occurrence": list_tuple_index_word_occurrence,
-        "matrix": matrix,
-    }
+def receiver_search(received_path, receiver_data, name_preserved):
+    # No original filename or secret message is passed to this function.
+    # With a renamed file, ignore its name and content entirely.
+    known_name = os.path.basename(received_path) if name_preserved else None
+    messages = {}
+    candidate_files = set()
+    tested = 0
+    for context in enumerate_receiver_contexts(
+        ORIGINAL_DIRECTORY, receiver_data["T"], receiver_data["S1"],
+        receiver_data["r"], known_name
+    ):
+        tested += 1
+        candidate_files.add(context["candidate_file"])
+        try:
+            words = tuple(extract_from_recovered_stego_file(receiver_data, context))
+        except (ValueError, IndexError, TypeError, KeyError):
+            continue
+        if words:
+            messages.setdefault(words, set()).add(context["candidate_file"])
+    # Never select the answer by comparing candidates with the secret message.
+    if len(messages) != 1:
+        return [], tested, len(messages), "", len(candidate_files)
+    words, files = next(iter(messages.items()))
+    return list(words), tested, 1, ";".join(sorted(files)), len(candidate_files)
 
 
 # ============================================================
@@ -425,69 +433,56 @@ def run_campaign():
     print("Original stego-file word count:", n_words)
     rows = []
 
-    for perturbation_type in PERTURBATION_TYPES:
-        for level in PERTURBATION_LEVELS:
-            for trial in range(1, N_TRIALS + 1):
-                seed = (
-                    RANDOM_SEED
-                    + 100000 * PERTURBATION_TYPES.index(perturbation_type)
-                    + 1000 * level
-                    + trial
-                )
-
-                recovered_words = []
-                error = ""
-                original_recovered = False
-                received_words = None
-                recovered_identity = ""
-                success = False
-                try:
-                    with tempfile.TemporaryDirectory(prefix="received_stego_") as work:
-                        received = create_received_stego_file(
-                            reference, perturbation_type, level, seed, vocabulary, work
-                        )
-                        received_words = len(normalize_words(read_text_file(received)))
-                        original = recover_original_stego_file(received)
-                        recovered_identity = os.path.basename(original)
-                        original_recovered = True
-                        # Reconstruct from the intact repository using the recovered
-                        # identity, not from sender-side matrices or altered content.
-                        with contextlib.redirect_stdout(io.StringIO()):
-                            receiver_context = rebuild_receiver_context(
-                                ORIGINAL_DIRECTORY, reference["T"], reference["S1"],
-                                reference["r"], recovered_identity,
-                            )
-                            recovered_words = extract_from_recovered_stego_file(reference, receiver_context)
-                        success = recovered_words == reference["original_message_words"]
-                        if not success:
-                            error = "Incorrect reconstructed message"
-                except Exception as exc:
-                    error = f"{type(exc).__name__}: {exc}"
-
-                row = {
-                    "perturbation_type": perturbation_type,
-                    "perturbation_percent": level,
-                    "trial": trial,
-                    "original_stego_words": n_words,
-                    "requested_word_changes": 0 if level == 0 else min(n_words, max(1, round(n_words * level / 100))),
-                    "received_stego_words": received_words,
-                    "original_recovered": int(original_recovered),
-                    "recovered_identity": recovered_identity,
-                    "success": int(success),
-                    "original_message": " ".join(reference["original_message_words"]),
-                    "recovered_message": " ".join(recovered_words),
-                    "r": reference["r"],
-                    "stego_file": reference["stego_file"],
-                    "triplet": str(reference["triplet"]),
-                    "error": error,
-                }
-                rows.append(row)
-
-                print(
-                    f"{perturbation_type:11s} | {level:>2}% | "
-                    f"trial {trial:>2}/{N_TRIALS} | "
-                    f"{'SUCCESS' if success else 'FAIL'}"
-                )
+    receiver_data = {k: reference[k] for k in ("T", "S1", "r", "triplet", "relative_codes")}
+    for name_mode in NAME_MODES:
+        for perturbation_type in PERTURBATION_TYPES:
+            for level in PERTURBATION_LEVELS:
+                for trial in range(1, N_TRIALS + 1):
+                    seed = RANDOM_SEED + 100000 * PERTURBATION_TYPES.index(perturbation_type) + 1000 * level + trial
+                    recovered_words, error = [], ""
+                    tested = distinct_messages = candidate_files = 0
+                    identities = ""
+                    received_words = None
+                    received_name = ""
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="received_stego_") as work:
+                            received = create_received_stego_file(reference, perturbation_type, level, seed, vocabulary, work)
+                            if name_mode == "renamed":
+                                attacked_name = "altered_" + uuid.UUID(int=random.Random(seed).getrandbits(128)).hex + ".txt"
+                                while os.path.exists(os.path.join(ORIGINAL_DIRECTORY, attacked_name)):
+                                    attacked_name = "altered_" + uuid.uuid4().hex + ".txt"
+                                renamed = os.path.join(work, attacked_name)
+                                os.rename(received, renamed)
+                                received = renamed
+                            received_name = os.path.basename(received)
+                            received_words = len(normalize_words(read_text_file(received)))
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                recovered_words, tested, distinct_messages, identities, candidate_files = receiver_search(
+                                    received, receiver_data, name_mode == "preserved"
+                                )
+                            if distinct_messages == 0:
+                                error = "No valid reconstruction"
+                            elif distinct_messages > 1:
+                                error = "Ambiguous reconstruction"
+                            elif recovered_words != reference["original_message_words"]:
+                                error = "Incorrect reconstructed message"
+                    except Exception as exc:
+                        error = f"{type(exc).__name__}: {exc}"
+                    success = not error and recovered_words == reference["original_message_words"]
+                    rows.append({
+                        "name_mode": name_mode, "perturbation_type": perturbation_type,
+                        "perturbation_percent": level, "trial": trial,
+                        "original_stego_words": n_words, "received_stego_words": received_words,
+                        "received_filename": received_name,
+                        "candidate_contexts": tested, "candidate_files": candidate_files,
+                        "distinct_candidate_messages": distinct_messages,
+                        "compatible_filenames": identities, "success": int(success),
+                        "original_message": " ".join(reference["original_message_words"]),
+                        "recovered_message": " ".join(recovered_words),
+                        "r": reference["r"], "stego_file": reference["stego_file"],
+                        "triplet": str(reference["triplet"]), "error": error,
+                    })
+                    print(f"{name_mode:9s} | {perturbation_type:11s} | {level:3}% | {trial:2}/{N_TRIALS} | {'SUCCESS' if success else 'FAIL'}")
 
     save_detailed_results(rows)
     summary = summarize_results(rows)
@@ -508,23 +503,11 @@ def run_campaign():
 # ============================================================
 
 def save_detailed_results(rows):
-    fieldnames = [
-        "perturbation_type",
-        "perturbation_percent",
-        "trial",
-        "original_stego_words",
-        "requested_word_changes",
-        "received_stego_words",
-        "original_recovered",
-        "recovered_identity",
-        "success",
-        "original_message",
-        "recovered_message",
-        "r",
-        "stego_file",
-        "triplet",
-        "error",
-    ]
+    fieldnames = ["name_mode", "perturbation_type", "perturbation_percent", "trial",
+                  "original_stego_words", "received_stego_words", "received_filename",
+                  "candidate_contexts", "candidate_files", "distinct_candidate_messages",
+                  "compatible_filenames", "success", "original_message", "recovered_message",
+                  "r", "stego_file", "triplet", "error"]
 
     with open(RESULTS_CSV, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -535,74 +518,47 @@ def save_detailed_results(rows):
 def summarize_results(rows):
     grouped = defaultdict(list)
     for row in rows:
-        grouped[(row["perturbation_type"], row["perturbation_percent"])].append(
-            row["success"]
-        )
-
+        grouped[(row["name_mode"], row["perturbation_type"], row["perturbation_percent"])].append(row)
     summary = []
-    for perturbation_type in PERTURBATION_TYPES:
-        for level in PERTURBATION_LEVELS:
-            values = grouped[(perturbation_type, level)]
-            correct = sum(values)
-            total = len(values)
-            rate = 100.0 * correct / total if total else 0.0
-            summary.append(
-                {
-                    "perturbation_type": perturbation_type,
-                    "perturbation_percent": level,
-                    "correct_extractions": correct,
-                    "trials": total,
-                    "correct_extraction_rate_percent": rate,
-                }
-            )
+    for (mode, attack, level), values in grouped.items():
+        correct = sum(v["success"] for v in values)
+        total = len(values)
+        summary.append({
+            "name_mode": mode, "perturbation_type": attack, "perturbation_percent": level,
+            "correct_extractions": correct, "trials": total,
+            "correct_extraction_rate_percent": 100.0 * correct / total,
+            "ambiguous_trials": sum(v["distinct_candidate_messages"] > 1 for v in values),
+        })
     return summary
 
 
 def save_summary(summary):
-    fieldnames = [
-        "perturbation_type",
-        "perturbation_percent",
-        "correct_extractions",
-        "trials",
-        "correct_extraction_rate_percent",
-    ]
-
     with open(SUMMARY_CSV, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=list(summary[0]))
         writer.writeheader()
         writer.writerows(summary)
 
 
 def plot_results(summary):
-    fig, ax = plt.subplots(figsize=(8, 5))
-
-    for perturbation_type in PERTURBATION_TYPES:
-        subset = [
-            row for row in summary
-            if row["perturbation_type"] == perturbation_type
-        ]
-        x = [row["perturbation_percent"] for row in subset]
-        y = [row["correct_extraction_rate_percent"] for row in subset]
-
-        ax.plot(
-            x,
-            y,
-            marker="o",
-            linewidth=2,
-            label=perturbation_type.capitalize(),
-        )
-
-    ax.set_xlabel("Stego-file perturbation (%)")
-    ax.set_ylabel("Correct extraction rate (%)")
-    ax.set_xticks(PERTURBATION_LEVELS)
-    ax.set_ylim(-2, 102)
-    ax.grid(True, linestyle="--", alpha=0.4)
-    ax.legend()
-
-    plt.tight_layout()
-    plt.savefig(FIGURE_PDF, bbox_inches="tight")
-    plt.savefig(FIGURE_PNG, dpi=300, bbox_inches="tight")
-    plt.close()
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+    x = list(range(len(PERTURBATION_LEVELS)))
+    for ax, mode in zip(axes, NAME_MODES):
+        for attack, marker, linestyle in zip(PERTURBATION_TYPES, ["o", "s", "^"], ["-", "--", ":"]):
+            subset = sorted((r for r in summary if r["name_mode"] == mode and r["perturbation_type"] == attack),
+                            key=lambda r: r["perturbation_percent"])
+            ax.plot(x, [r["correct_extraction_rate_percent"] for r in subset],
+                    marker=marker, linestyle=linestyle, label=attack.capitalize(), fillstyle="none")
+        ax.set_title("Filename preserved" if mode == "preserved" else "Filename altered")
+        ax.set_xlabel("Content perturbation (%)")
+        ax.set_xticks(x, [str(v) for v in PERTURBATION_LEVELS])
+        ax.set_ylim(-2, 105)
+        ax.grid(True, linestyle="--", alpha=.4)
+        ax.legend()
+    axes[0].set_ylabel("Correct extraction rate (%)")
+    fig.tight_layout()
+    fig.savefig(FIGURE_PDF, bbox_inches="tight")
+    fig.savefig(FIGURE_PNG, dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
 
 if __name__ == "__main__":
